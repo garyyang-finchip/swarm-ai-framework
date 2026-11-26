@@ -2,7 +2,7 @@
 
 > Agents form, bound, run and dissolve purpose-bound swarms — collectives with an explicit membership boundary, an objective with attainment rules and a declared collaboration structure — as one interoperable on-chain record.
 
-**Status:** reference v0.3.2 (2026-10-20), revision 2.2 of the draft. Filed as pull request ethereum/ERCs#2081 and assigned **ERC-8447** on 2026-10-19; discussion at Ethereum Magicians topic 29998 (`ERC-8447: Swarm AI Framework`). Deployed on Sepolia on 2026-10-19 with both end-to-end cases executed against the live ERC-8436 registries and the live task tender kernel (`docs/sepolia-evidence.md`, registry `0x2C1065a0a892619c1c4288abaf319326C303a1bc`). Revision 2 answers the first review round (`docs/magicians-replies-2026-10-19.md`): the pack's economic commitment carries its own hash and makes amendments material by construction, `challenge` and `expel` re-adjudicate on evidence with a gas-remainder rule, and the account profile states its post-dissolution rule on-chain. Revision 2.2 answers the second round: the decision adapter binds every proposal to the phase it was filed in, so an approval obtained in one phase is performed in no other (`advance` is relative, and a selective advance replaces the deciding roster). The package: the full ERC text, the reference registry and its libraries, the swarm account, the collective-decision and task-tender adapters, five eligibility modules, schemas, example packs, deterministic vectors and a Foundry suite of 93 tests run against the real ERC-8436 registries and a real token-bound task tender kernel.
+**Status:** reference v0.3.3 (2026-11-26), revision 2.3 of the draft. Filed as pull request ethereum/ERCs#2081, assigned **ERC-8447** on 2026-10-19 and merged into ethereum/ERCs as a Draft on 2026-11-25 (revision 2.2); revision 2.3 goes in as an update pull request; discussion at Ethereum Magicians topic 29998 (`ERC-8447: Swarm AI Framework`). Deployed on Sepolia on 2026-10-19 with both end-to-end cases executed against the live ERC-8436 registries and the live task tender kernel (`docs/sepolia-evidence.md`, registry `0x2C1065a0a892619c1c4288abaf319326C303a1bc`). Revision 2 answers the first review round (`docs/magicians-replies-2026-10-19.md`): the pack's economic commitment carries its own hash and makes amendments material by construction, `challenge` and `expel` re-adjudicate on evidence with a gas-remainder rule, and the account profile states its post-dissolution rule on-chain. Revision 2.2 answers the second round: the decision adapter binds every proposal to the phase it was filed in, so an approval obtained in one phase is performed in no other (`advance` is relative, and a selective advance replaces the deciding roster). Revision 2.3 answers the third round: a module that answers from evidence delivered in a call of its own reverts while it cannot yet tell, only for windows it fixes in advance, and nothing the account does later turns an answer back into a revert; a composite lets a part that cannot tell decide nothing another part decides; and the agent identity module no longer admits on the live `ownerOf` alone — a declaration carries a bond and counts only after a maturity, anyone who finds the account not holding the agent while the declaration stands voids it for a tip and the rest of the bond is forfeit, and the bond comes back only through a two-step withdrawal to an account that still holds the agent. The package: the full ERC text, the reference registry and its libraries, the swarm account, the collective-decision and task-tender adapters, five eligibility modules, schemas, example packs, deterministic vectors and a Foundry suite of 106 tests run against the real ERC-8436 registries and a real token-bound task tender kernel.
 
 ## What it is
 
@@ -28,7 +28,7 @@ assets/erc-8447/contracts/         SAITypes, SAIErrors, SwarmRegistry + librarie
 assets/erc-8447/schemas/           swarm-spec.schema.json (mirror of the struct), swarm-pack.schema.json (the charter root)
 assets/erc-8447/examples/          two packs: a tender-bound cooperative swarm; a two-phase tender (open bidding, selected execution)
 assets/erc-8447/vectors/           spec-hash, join-digest, charter-hash, term-ids, interface-ids (tools/vectors.js, ethers v6)
-test/                             Foundry suite (93 tests); test/fixtures/ vendors the ERC-8436 registries and the task tender kernel
+test/                             Foundry suite (106 tests); test/fixtures/ vendors the ERC-8436 registries and the task tender kernel
 tools/vectors.js                  regenerates the vectors with an independent ABI coder and canonicalizer
 tools/sepolia/                    run.js (the deployment and evidence run, direct or relayed), evidence.js (the record)
 deployments/                      sepolia.json and sepolia/ (receipts, signed batches, case packs, final state, verification)
@@ -40,7 +40,7 @@ docs/                             design memo (decisions log), Magicians post an
 
 ```bash
 forge build --sizes                             # solc 0.8.24, via-IR, optimizer runs = 1; lib/forge-std v1.17.0 is vendored
-forge test                                      # 93 tests
+forge test                                      # 106 tests
 npm install && node tools/vectors.js            # regenerate assets/erc-8447/vectors (ethers 6.13.4)
 python3 scripts/make-filing-package.py --allow-tbd   # dry run of the filing package and lints
 ```
@@ -77,7 +77,7 @@ ERC-165 identifiers: `ISwarmRegistry` `0x085203a4`, `IEligibility` `0xd0ede3d8`,
 
 ## Sepolia deployment
 
-Deployed 2026-10-19 from `assets/erc-8447/contracts` (revision 2.1) with the pinned toolchain; all contracts carry an exact Sourcify match. The council and chamber adapters of Cases A and B predate revision 2.2 (the phase binding of proposals; neither case is affected); on 2026-10-22 the revision-2.2 adapter was deployed next to the same registry and the second review round's regression was run on-chain as Case R: two `ADVANCE` approvals obtained in stage 0 of a three-stage swarm, the first performed, the second refused in stage 1 with `SAIDecision: phase changed`, a stage-0 `ADMIT` refused the same way, both re-decided in stage 1 and performed. Case A (tender-bound cooperative swarm, paid through its account, recovered after dissolution) and Case B (two-phase tender with a challenge and a substitution) ran end to end against the live ERC-8436 registries and the live task tender kernel: 71 transactions, every one successful; Case R added 35 more, two of them refusals the step list required. The record is `docs/sepolia-evidence.md`; the machine-readable form is `deployments/sepolia.json`.
+Deployed 2026-10-19 from `assets/erc-8447/contracts` (revision 2.1) with the pinned toolchain; all contracts carry an exact Sourcify match. The council and chamber adapters of Cases A and B predate revision 2.2 (the phase binding of proposals; neither case is affected); on 2026-10-22 the revision-2.2 adapter was deployed next to the same registry and the second review round's regression was run on-chain as Case R: two `ADVANCE` approvals obtained in stage 0 of a three-stage swarm, the first performed, the second refused in stage 1 with `SAIDecision: phase changed`, a stage-0 `ADMIT` refused the same way, both re-decided in stage 1 and performed. Case A (tender-bound cooperative swarm, paid through its account, recovered after dissolution) and Case B (two-phase tender with a challenge and a substitution) ran end to end against the live ERC-8436 registries and the live task tender kernel: 71 transactions, every one successful; Case R added 35 more, two of them refusals the step list required. Revision 2.3 changes the text and two eligibility modules (agent identity, composite); neither was part of the run, and the deployed contracts are unaffected. The record is `docs/sepolia-evidence.md`; the machine-readable form is `deployments/sepolia.json`.
 
 | Contract | Address |
 |---|---|
@@ -99,12 +99,12 @@ Swarm ids: Case A `0x170bd77e6ed40d99c9930799c381b997497e6ffe86c2e9f90659dbc2fbf
 The draft changed under review on Ethereum Magicians topic 29998. `docs/design-memo.md` logs each change with the post that caused it, and each reply went out only once the change was in this repository (`docs/magicians-replies-2026-10-19.md`).
 
 - SergeevDmitry (post 2): the pack's economic commitment carries its own hash, so an amendment to the economic terms is material by construction rather than by the amendment authority's choice.
-- Zealynx (posts 3 and 8): the gas-remainder rule in `challenge` and `expel`, re-evaluation of the module before expulsion, and the rule that a module's answer must not depend on anything the evaluated account can borrow within the transaction.
+- Zealynx (posts 3, 8 and 15): the gas-remainder rule in `challenge` and `expel`, re-evaluation of the module before expulsion, the rule that a module's answer must not depend on anything the evaluated account can borrow within the transaction, and its two consequences in revision 2.3 — a proof-backed module reverts while its evidence is pending, within bounds it fixes in advance, and an agent identity held as a transferable token is bound by a bonded, maturing declaration that anyone may void for a tip while it stands without the agent.
 - Revinand (posts 4 and 9): authority of every kind ends at dissolution and the account states its recovery rule on-chain; proposals are bound to the phase they were filed in, so an approval obtained in one phase is performed in no other (revision 2.2, run on Sepolia as Case R).
 
 ## Next steps
 
-Editor review and merge of ethereum/ERCs#2081 (ERC-8447 files on the branch); Case C (standing committee with `succeed()`) in a later round.
+Revision 2.3 into ethereum/ERCs through an update pull request (ERC-8447 was merged as a Draft on 2026-11-25 through ethereum/ERCs#2081); numbered references to the companion drafts merged since (ERC-8414, ERC-8419) in a later update; Case C (standing committee with `succeed()`) in a later round.
 
 ## License
 
