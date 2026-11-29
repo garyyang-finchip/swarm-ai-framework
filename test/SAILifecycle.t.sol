@@ -325,6 +325,35 @@ contract SAILifecycleTest is SAIBase {
         reg.succeed(id, defaultSpec(), CHARTER2, COMMIT2, "u", defaultObjective(), carried, new bytes32[](0));
     }
 
+    /// Revision 2.5: a succession opens one candidate seat per carried member, so a member listed
+    /// twice is refused, as a selective advance already refused it; before, the second entry opened
+    /// the same seat again and left a candidate counted that no account held.
+    function test_succeedRefusesAMemberListedTwice() public {
+        bytes32 id = formAndActivate();
+        T.SwarmSpec memory spec = defaultSpec();
+        spec.maxDuration = 60 * DAY;
+        address[] memory carried = new address[](3);
+        carried[0] = coord; carried[1] = w1; carried[2] = w1;
+        bytes32[] memory roles = new bytes32[](3);
+        roles[0] = ROLE_COORD; roles[1] = ROLE_WORKER; roles[2] = ROLE_WORKER;
+        vm.prank(coord);
+        vm.expectRevert(SAI_NotCarriedMember.selector);
+        reg.succeed(id, spec, CHARTER2, COMMIT2, "uri2", defaultObjective(), carried, roles);
+        carried = new address[](2);
+        carried[0] = coord; carried[1] = w1;
+        roles = new bytes32[](2);
+        roles[0] = ROLE_COORD; roles[1] = ROLE_WORKER;
+        vm.prank(coord);
+        bytes32 next = reg.succeed(id, spec, CHARTER2, COMMIT2, "uri2", defaultObjective(), carried, roles);
+        (,, uint32 candidates) = reg.memberCount(next);
+        assertEq(candidates, 2, "one candidate per carried member");
+        vm.prank(coord); reg.acceptCharter(next, CHARTER2);
+        vm.prank(w1); reg.acceptCharter(next, CHARTER2);
+        (uint32 active,, uint32 left) = reg.memberCount(next);
+        assertEq(active, 2);
+        assertEq(left, 0, "no candidate is left over");
+    }
+
     // ------------------------------------------------------------------ revision log
 
     function test_revisionIncrementsAndChangedEmitted() public {

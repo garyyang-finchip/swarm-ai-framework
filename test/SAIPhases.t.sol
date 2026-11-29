@@ -104,6 +104,39 @@ contract SAIPhasesTest is SAIBase {
         reg.advance(id, carried, roles);
     }
 
+    /// Revision 2.5: the initiator role is checked but never seated (Section 3.2), and a selective
+    /// advance is no way around that. Carrying a member into the initiator role is refused; carrying
+    /// it into any other role of the spec is not.
+    function test_selectCannotCarryIntoTheInitiatorRole() public {
+        T.SwarmSpec memory spec = defaultSpec();
+        spec.roles = new T.RoleSpec[](3);
+        spec.roles[0] = role(ROLE_COORD, 1, 1, address(0), false);
+        spec.roles[1] = role(ROLE_BIDDER, 0, 0, address(0), true);
+        spec.roles[2] = role(ROLE_INITIATOR, 0, 0, address(0), false);
+        spec.phases = new T.PhaseSpec[](2);
+        spec.phases[0] = phase(P_EXCLUSIVE, T_REDUNDANT, C_LEADER, T.Boundary.OPEN, T.Admission.RECRUIT, 0);
+        spec.phases[1] = phase(P_SHARED, T_PARTITIONED, C_LEADER, T.Boundary.CLOSED, T.Admission.SELECT, 0);
+        spec.minMembers = 1;
+        bytes32 id = formWith(spec, defaultObjective());
+        admitAndAccept(id, coord, ROLE_COORD);
+        vm.prank(w1); reg.join(id, ROLE_BIDDER, CHARTER1);
+        reg.activate(id);
+        address[] memory carried = new address[](2);
+        carried[0] = coord; carried[1] = w1;
+        bytes32[] memory roles = new bytes32[](2);
+        roles[0] = ROLE_COORD; roles[1] = ROLE_INITIATOR;
+        vm.prank(coord);
+        vm.expectRevert(SAI_InitiatorRoleSeated.selector);
+        reg.advance(id, carried, roles);
+        roles[1] = ROLE_BIDDER;
+        vm.prank(coord);
+        reg.advance(id, carried, roles);
+        assertEq(reg.getSwarm(id).phase, 1);
+        assertEq(reg.getMember(id, w1).roleId, ROLE_BIDDER);
+        (uint32 seated,) = reg.roleCount(id, ROLE_INITIATOR);
+        assertEq(seated, 0, "nobody holds the initiator role");
+    }
+
     function test_inheritKeepsEveryoneAndRecruitEmptiesTheRoster() public {
         bytes32 id = formTender();
         address[] memory carried = new address[](2);
