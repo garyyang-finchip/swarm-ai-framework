@@ -20,54 +20,90 @@ contract SwitchableModule {
     }
 }
 
-/// A module that answers from evidence delivered in calls of its own — a result the account posts,
-/// open to dispute by anyone — written to Section 6.4 (revision 2.3). The schedule and the windows
-/// are the module's, not the account's: a period opens with a due date, a posted result has a
-/// dispute window of `WINDOW`, a dispute a deadline of `DEADLINE`, each fixed when it begins and
-/// readable on-chain. It reverts only inside those states and before the due date; when a window
-/// closes undisputed the result stands, a dispute unresolved at its deadline counts against the
-/// account, and no act of the account moves it from an answer back to a revert: evidence posted
-/// after the due date, or after a rejection, leaves it answering `false` until it is accepted.
+/// A module that answers from evidence delivered in calls of its own — a result the account posts
+/// for each period, open to dispute and to appeal by anyone — written to Section 6.4 (revision 2.4).
+/// The schedule is fixed when the module is deployed and nobody can move it: the evidence for period
+/// `k` falls due at `start + k * PERIOD`, and its final deadline is `FINAL` after that. A posted
+/// result has a dispute window of `WINDOW` and a dispute a deadline of `DEADLINE`, each fixed when it
+/// begins and readable on-chain; `FINAL` leaves a dispute opened at the last moment of a window room
+/// to run its full length, and nothing waits past the final deadline, whoever opens it. The module waits on
+/// evidence, and reverts, only before anything has fallen due, or while the evidence that fell due
+/// last, posted on time, is inside its window or its dispute and the evidence before it did not fail.
+/// When a window closes undisputed the result stands; a dispute unresolved when it ends counts
+/// against the account. Evidence fails when it is absent at its due date, rejected or counted
+/// against the account, and a failure stands — the module answers `false`, also while the next
+/// evidence is pending — until that evidence, or evidence that fell due after it, is accepted.
+/// Decided evidence stays decided: evidence posted after it fell due, a second submission after a
+/// rejection, an appeal or a dispute, whoever opens or funds it, never makes the module revert over it.
 contract EvidenceModule {
     enum Ev { NONE, PENDING, DISPUTED, ACCEPTED, REJECTED }
     struct Record { Ev state; uint64 endsAt; bool late; }
+    uint64 public constant PERIOD = 7 days;
     uint64 public constant WINDOW = 1 days;
-    uint64 public constant DEADLINE = 2 days;
+    uint64 public constant DEADLINE = 3 days;
+    uint64 public constant FINAL = WINDOW + DEADLINE;
+    uint64 public immutable start;
     address public immutable arbiter;
-    mapping(address => Record) public records;
-    mapping(address => uint64) public dueAt;
-    constructor(address arbiter_) { arbiter = arbiter_; }
+    mapping(address => mapping(uint256 => Record)) public records;
+    mapping(address => mapping(uint256 => uint256)) public appeals;
+    mapping(address => mapping(uint256 => uint64)) public appealEndsAt;
+    constructor(address arbiter_, uint64 start_) { arbiter = arbiter_; start = start_; }
     modifier onlyArbiter() { require(msg.sender == arbiter, "arbiter"); _; }
-    /// The schedule opens a period for the account: fresh evidence is due at `due`.
-    function openPeriod(address a, uint64 due) external onlyArbiter { dueAt[a] = due; records[a] = Record(Ev.NONE, 0, false); }
-    /// The account posts its result; the dispute window is the module's.
-    function submit() external {
-        Record memory r = records[msg.sender];
-        require(r.state == Ev.NONE || r.state == Ev.REJECTED, "already posted");
-        bool late = r.state == Ev.REJECTED || (dueAt[msg.sender] != 0 && block.timestamp >= dueAt[msg.sender]);
-        records[msg.sender] = Record(Ev.PENDING, uint64(block.timestamp) + WINDOW, late);
+    function dueAt(uint256 k) public view returns (uint64) { return start + uint64(k) * PERIOD; }
+    function finalDeadline(uint256 k) public view returns (uint64) { return dueAt(k) + FINAL; }
+    /// How many periods' evidence has fallen due.
+    function fallenDue() public view returns (uint256) {
+        return block.timestamp < start ? 0 : (block.timestamp - start) / PERIOD;
     }
-    /// Anyone disputes a posted result inside its window; the deadline is the module's.
-    function dispute(address a) external {
-        Record storage r = records[a];
+    /// The account posts its result for a period, at most one period ahead.
+    function submit(uint256 k) external {
+        require(k >= 1 && k <= fallenDue() + 1, "not open");
+        Record memory r = records[msg.sender][k];
+        require(r.state == Ev.NONE || r.state == Ev.REJECTED, "already posted");
+        bool late = r.state == Ev.REJECTED || block.timestamp >= dueAt(k);
+        records[msg.sender][k] = Record(Ev.PENDING, _cut(k, uint64(block.timestamp) + WINDOW), late);
+    }
+    /// Anyone disputes a posted result inside its window.
+    function dispute(address a, uint256 k) external {
+        Record storage r = records[a][k];
         require(r.state == Ev.PENDING && block.timestamp < r.endsAt, "not disputable");
         r.state = Ev.DISPUTED;
-        r.endsAt = uint64(block.timestamp) + DEADLINE;
+        r.endsAt = _cut(k, uint64(block.timestamp) + DEADLINE);
     }
-    function resolve(address a, bool accepted) external onlyArbiter {
-        records[a].state = accepted ? Ev.ACCEPTED : Ev.REJECTED;
+    /// Anyone appeals a decision, as often as someone pays for it. Each appeal opens a round with an
+    /// end of its own, as an arbitration court's does, and the arbiter may revise the decision in it;
+    /// the decision stands meanwhile, because decided evidence stays decided.
+    function appeal(address a, uint256 k) external {
+        Ev st = records[a][k].state;
+        require(st == Ev.ACCEPTED || st == Ev.REJECTED, "nothing to appeal");
+        appeals[a][k] += 1;
+        appealEndsAt[a][k] = uint64(block.timestamp) + DEADLINE;
+    }
+    function resolve(address a, uint256 k, bool accepted) external onlyArbiter {
+        records[a][k].state = accepted ? Ev.ACCEPTED : Ev.REJECTED;
     }
     function isEligible(bytes32, bytes32, address a) external view returns (bool) {
-        Record memory r = records[a];
-        if (r.state == Ev.ACCEPTED) return true;
-        if (r.state == Ev.REJECTED) return false;
-        if (r.state == Ev.PENDING || r.state == Ev.DISPUTED) {
-            if (r.late) return false;                                   // late evidence holds nothing off
-            if (block.timestamp < r.endsAt) revert("evidence pending");  // a state with a fixed end
-            return r.state == Ev.PENDING;                                // its end: the result stands, the dispute fails
+        uint256 k = fallenDue();
+        if (k == 0) revert("evidence not yet due");                  // nothing has fallen due yet
+        (bool decided, bool ok) = _verdict(a, k);
+        if (decided) return ok;
+        if (k > 1) {                                                  // an earlier `false` stands
+            (bool d, bool prev) = _verdict(a, k - 1);                 // until evidence is accepted
+            if (d && !prev) return false;
         }
-        if (block.timestamp < dueAt[a]) revert("evidence not yet due");
-        return false;                                                   // due and absent: an answer
+        revert("evidence pending");                                   // ends by finalDeadline(k)
+    }
+    /// The evidence for a period that has fallen due: decided or not, and how.
+    function _verdict(address a, uint256 k) private view returns (bool decided, bool ok) {
+        Record memory r = records[a][k];
+        if (r.state == Ev.ACCEPTED) return (true, true);
+        if (r.state == Ev.NONE || r.state == Ev.REJECTED || r.late) return (true, false);
+        if (block.timestamp < r.endsAt) return (false, false);       // inside its window or its dispute
+        return (true, r.state == Ev.PENDING);                         // the result stands; the dispute fails
+    }
+    function _cut(uint256 k, uint64 t) private view returns (uint64) {
+        uint64 f = finalDeadline(k);
+        return t < f ? t : f;
     }
 }
 
@@ -417,84 +453,93 @@ contract SAIMembershipTest is SAIBase {
         assertEq(uint8(exitReason(id, w1)), uint8(T.ExitReason.INELIGIBLE));
     }
 
-    /// Revision 2.3 (Magicians post 15): a proof-backed module that cannot yet tell reverts, and the
-    /// registry suspends nobody on evidence that is merely pending — before the due date, inside a
-    /// dispute window, before a dispute's deadline. Each such state ends at a time the module fixed
-    /// when it began, and then the module answers: the undisputed result stands, the unresolved
-    /// dispute counts against the member, who is suspended on the next challenge; posting again after
-    /// the rejection does not make the module revert.
-    function test_pendingEvidenceSuspendsNobody() public {
-        EvidenceModule mod = new EvidenceModule(address(this));
-        mod.resolve(w1, true);
-        T.SwarmSpec memory spec = defaultSpec();
+    /// An evidence module whose first period's evidence fell due as it was deployed.
+    function newEvidenceModule() internal returns (EvidenceModule mod) {
+        mod = new EvidenceModule(address(this), uint64(block.timestamp) - 7 * DAY);
+        assertEq(mod.fallenDue(), 1);
+    }
+
+    function evidenceSpec(EvidenceModule mod) internal view returns (T.SwarmSpec memory spec) {
+        spec = defaultSpec();
         spec.roles[1].eligibility = address(mod);
-        bytes32 id = formWith(spec, defaultObjective());
+    }
+
+    /// Revision 2.3 (Magicians post 15), on the schedule of revision 2.4: a proof-backed module that
+    /// cannot yet tell reverts, and the registry suspends nobody on evidence that is merely pending —
+    /// inside a dispute window, before a dispute's end. Each such state ends at a time the module
+    /// fixed when it began, and then the module answers: the undisputed result stands, the unresolved
+    /// dispute counts against the member, who is suspended on the next challenge; posting again after
+    /// the rejection, or anyone's appeal, does not make the module revert.
+    function test_pendingEvidenceSuspendsNobody() public {
+        EvidenceModule mod = newEvidenceModule();
+        mod.resolve(w1, 1, true);
+        bytes32 id = formWith(evidenceSpec(mod), defaultObjective());
         admitAndAccept(id, coord, ROLE_COORD);
         admitAndAccept(id, w1, ROLE_WORKER);
         reg.activate(id);
-        // a new period: fresh evidence due in three days, none posted yet
-        mod.openPeriod(w1, uint64(block.timestamp + 3 * DAY));
+        // the next evidence is not yet due: the module answers on the evidence that last fell due
         vm.prank(stranger);
         (bool ev, bool ok) = reg.challenge(id, w1);
-        assertFalse(ev); assertFalse(ok);
-        // posted, and inside its dispute window
+        assertTrue(ev); assertTrue(ok);
+        // posted just before it falls due, and still inside its dispute window when it does
+        vm.warp(mod.dueAt(2) - 1 hours);
         vm.prank(w1);
-        mod.submit();
+        mod.submit(2);
+        vm.warp(mod.dueAt(2));
         vm.prank(stranger);
         (ev, ok) = reg.challenge(id, w1);
         assertFalse(ev); assertFalse(ok);
         assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.ACTIVE));
         // the window closes undisputed: the result stands
-        vm.warp(block.timestamp + mod.WINDOW());
+        vm.warp(mod.dueAt(2) - 1 hours + mod.WINDOW());
         (ev, ok) = reg.challenge(id, w1);
         assertTrue(ev); assertTrue(ok);
-        // the next period's result is disputed: nothing to act on before the dispute's deadline
-        mod.openPeriod(w1, uint64(block.timestamp + 3 * DAY));
+        // the next period's result is disputed: nothing to act on before the dispute ends
+        vm.warp(mod.dueAt(3) - 2 * DAY);
         vm.prank(w1);
-        mod.submit();
+        mod.submit(3);
         vm.prank(stranger);
-        mod.dispute(w1);
+        mod.dispute(w1, 3);
+        vm.warp(mod.dueAt(3));
         vm.prank(stranger);
         (ev, ok) = reg.challenge(id, w1);
         assertFalse(ev); assertFalse(ok);
         assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.ACTIVE));
-        // the deadline passes unresolved: an answer, and the challenge acts on it
-        vm.warp(block.timestamp + mod.DEADLINE());
+        // the dispute ends unresolved: an answer, and the challenge acts on it
+        vm.warp(mod.dueAt(3) - 2 * DAY + mod.DEADLINE());
         vm.prank(stranger);
         (ev, ok) = reg.challenge(id, w1);
         assertTrue(ev); assertFalse(ok);
         assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.SUSPENDED));
-        // the arbiter rejects it; the member posts again: still an answer, not a revert
-        mod.resolve(w1, false);
+        // the arbiter rejects it; the member posts again, and anyone appeals: still an answer
+        mod.resolve(w1, 3, false);
         vm.prank(w1);
-        mod.submit();
+        mod.submit(3);
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w1));
+        mod.resolve(w1, 3, false);
+        vm.prank(stranger);
+        mod.appeal(w1, 3);
         assertFalse(mod.isEligible(id, ROLE_WORKER, w1));
     }
 
-    /// Revision 2.3: the due date is what makes "not yet" end. Before it, absence is "cannot tell";
-    /// after it, absence is an answer and the member is suspended. Evidence posted late does not
-    /// make the module revert again — posting before every `expel` would otherwise keep the member
-    /// for ever — so `expel` acts on the late, disputed evidence; late evidence accepted within the
-    /// grace period brings the member back through anyone's `challenge`.
+    /// Revision 2.3: the due date is what makes "not yet" end; after it, absence is an answer and the
+    /// member is suspended. Evidence posted late does not make the module revert again — posting
+    /// before every `expel` would otherwise keep the member for ever — so `expel` acts on the late,
+    /// disputed evidence; late evidence accepted within the grace period brings the member back
+    /// through anyone's `challenge`.
     function test_lateEvidenceDoesNotHoldOffExpel() public {
-        EvidenceModule mod = new EvidenceModule(address(this));
-        mod.resolve(w1, true);
-        mod.resolve(w2, true);
-        T.SwarmSpec memory spec = defaultSpec();
-        spec.roles[1].eligibility = address(mod);
-        bytes32 id = formWith(spec, defaultObjective());
+        EvidenceModule mod = newEvidenceModule();
+        mod.resolve(w1, 1, true);
+        mod.resolve(w2, 1, true);
+        bytes32 id = formWith(evidenceSpec(mod), defaultObjective());
         admitAndAccept(id, coord, ROLE_COORD);
         admitAndAccept(id, w1, ROLE_WORKER);
         admitAndAccept(id, w2, ROLE_WORKER);
         reg.activate(id);
-        uint64 due = uint64(block.timestamp + 2 * DAY);
-        mod.openPeriod(w1, due);
-        mod.openPeriod(w2, due);
         (bool ev, bool ok) = reg.challenge(id, w1);
-        assertFalse(ev); assertFalse(ok);
-        assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.ACTIVE));
+        assertTrue(ev); assertTrue(ok);
         // the due date passes with nothing posted: absence is now an answer
-        vm.warp(due);
+        vm.warp(mod.dueAt(2));
         (ev, ok) = reg.challenge(id, w1);
         assertTrue(ev); assertFalse(ok);
         reg.challenge(id, w2);
@@ -502,9 +547,9 @@ contract SAIMembershipTest is SAIBase {
         assertEq(uint8(status(id, w2)), uint8(T.MemberStatus.SUSPENDED));
         // w1 posts late and its result is disputed: the module keeps answering false
         vm.prank(w1);
-        mod.submit();
+        mod.submit(2);
         vm.prank(stranger);
-        mod.dispute(w1);
+        mod.dispute(w1, 2);
         assertFalse(mod.isEligible(id, ROLE_WORKER, w1));
         vm.warp(block.timestamp + DAY + 1);
         vm.prank(stranger);
@@ -512,12 +557,134 @@ contract SAIMembershipTest is SAIBase {
         assertEq(uint8(exitReason(id, w1)), uint8(T.ExitReason.INELIGIBLE));
         // w2 posts late and the arbiter accepts it within the grace period: anyone's challenge reinstates
         vm.prank(w2);
-        mod.submit();
-        mod.resolve(w2, true);
+        mod.submit(2);
+        mod.resolve(w2, 2, true);
         vm.prank(stranger);
         (ev, ok) = reg.challenge(id, w2);
         assertTrue(ev); assertTrue(ok);
         assertEq(uint8(status(id, w2)), uint8(T.MemberStatus.ACTIVE));
+    }
+
+    /// Revision 2.4, Zealynx's case (Magicians post 17): disputes and appeals that anyone can open or
+    /// fund. A dispute opened at the last moment of a dispute window still runs its full length and
+    /// ends by the evidence's final deadline; after a rejection, a second address that funds an appeal
+    /// of every rejection, each round with an end of its own, leaves the module answering `false`, so
+    /// the member is suspended and expelled on schedule; and evidence accepted on appeal, even after
+    /// the final deadline, brings its member back through anyone's `challenge`.
+    function test_appealsByAnyoneDoNotHoldOffExpel() public {
+        EvidenceModule mod = newEvidenceModule();
+        mod.resolve(w1, 1, true);
+        mod.resolve(w2, 1, true);
+        bytes32 id = formWith(evidenceSpec(mod), defaultObjective());
+        admitAndAccept(id, coord, ROLE_COORD);
+        admitAndAccept(id, w1, ROLE_WORKER);
+        admitAndAccept(id, w2, ROLE_WORKER);
+        reg.activate(id);
+        // both post on time, a second before the due date; w1 is disputed at once and w2 at the last
+        // moment of its window, and that dispute too runs its full length before the final deadline
+        vm.warp(mod.dueAt(2) - 1);
+        vm.prank(w1);
+        mod.submit(2);
+        vm.prank(w2);
+        mod.submit(2);
+        vm.prank(stranger);
+        mod.dispute(w1, 2);
+        vm.warp(mod.dueAt(2) - 1 + mod.WINDOW() - 1);
+        vm.prank(stranger);
+        mod.dispute(w2, 2);
+        (, uint64 endsAt,) = mod.records(w2, 2);
+        assertEq(endsAt, block.timestamp + mod.DEADLINE(), "a dispute opened in time runs its full length");
+        assertLe(endsAt, mod.finalDeadline(2), "and ends by the final deadline");
+        (bool ev, bool ok) = reg.challenge(id, w1);
+        assertFalse(ev); assertFalse(ok);
+        // w1's evidence is rejected; a second address appeals every rejection, and the module answers false
+        mod.resolve(w1, 2, false);
+        (ev, ok) = reg.challenge(id, w1);
+        assertTrue(ev); assertFalse(ok);
+        assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.SUSPENDED));
+        for (uint256 i = 0; i < 3; i++) {
+            vm.prank(w3);
+            mod.appeal(w1, 2);
+            assertGt(mod.appealEndsAt(w1, 2), block.timestamp, "the round has an end of its own");
+            assertFalse(mod.isEligible(id, ROLE_WORKER, w1));
+            vm.warp(block.timestamp + 12 hours);
+            mod.resolve(w1, 2, false);
+        }
+        assertEq(mod.appeals(w1, 2), 3);
+        // w2's dispute ends unresolved: it counts against w2, and the challenge acts on it
+        vm.warp(endsAt);
+        (ev, ok) = reg.challenge(id, w2);
+        assertTrue(ev); assertFalse(ok);
+        assertEq(uint8(status(id, w2)), uint8(T.MemberStatus.SUSPENDED));
+        // w1's grace period has run and its appeals are still being funded: expel acts
+        vm.prank(w3);
+        mod.appeal(w1, 2);
+        vm.prank(stranger);
+        reg.expel(id, w1);
+        assertEq(uint8(exitReason(id, w1)), uint8(T.ExitReason.INELIGIBLE));
+        // w2's evidence is rejected, appealed, and accepted on appeal after its final deadline:
+        // still an answer throughout, and anyone's challenge reinstates
+        vm.warp(mod.finalDeadline(2) + 1);
+        mod.resolve(w2, 2, false);
+        vm.prank(stranger);
+        mod.appeal(w2, 2);
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w2));
+        mod.resolve(w2, 2, true);
+        vm.prank(stranger);
+        (ev, ok) = reg.challenge(id, w2);
+        assertTrue(ev); assertTrue(ok);
+        assertEq(uint8(status(id, w2)), uint8(T.MemberStatus.ACTIVE));
+    }
+
+    /// Revision 2.4: the schedule is fixed in advance, and a `false` stands until evidence is
+    /// accepted. Evidence that falls due later and is still pending does not make the module revert
+    /// for a member whose last evidence failed, so `expel` acts; a member whose last evidence stood is
+    /// protected while its next evidence is pending, up to that evidence's final deadline.
+    function test_failedEvidenceStandsUntilAccepted() public {
+        EvidenceModule mod = newEvidenceModule();
+        mod.resolve(w1, 1, true);
+        mod.resolve(w2, 1, true);
+        bytes32 id = formWith(evidenceSpec(mod), defaultObjective());
+        admitAndAccept(id, coord, ROLE_COORD);
+        admitAndAccept(id, w1, ROLE_WORKER);
+        admitAndAccept(id, w2, ROLE_WORKER);
+        reg.activate(id);
+        // period 2: w1 posts nothing, w2's result stands
+        vm.warp(mod.dueAt(2) - 2 * DAY);
+        vm.prank(w2);
+        mod.submit(2);
+        vm.warp(mod.dueAt(2));
+        (bool ev, bool ok) = reg.challenge(id, w1);
+        assertTrue(ev); assertFalse(ok);
+        (ev, ok) = reg.challenge(id, w2);
+        assertTrue(ev); assertTrue(ok);
+        // period 3: both post on time and both results are disputed
+        vm.warp(mod.dueAt(3) - 12 hours);
+        vm.prank(w1);
+        mod.submit(3);
+        vm.prank(w2);
+        mod.submit(3);
+        vm.prank(stranger);
+        mod.dispute(w1, 3);
+        vm.prank(stranger);
+        mod.dispute(w2, 3);
+        vm.warp(mod.dueAt(3));
+        // w1's earlier false stands; w2, whose last evidence stood, cannot be acted on yet
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w1));
+        vm.expectRevert("evidence pending");
+        mod.isEligible(id, ROLE_WORKER, w2);
+        vm.prank(stranger);
+        reg.expel(id, w1);
+        assertEq(uint8(exitReason(id, w1)), uint8(T.ExitReason.INELIGIBLE));
+        (ev, ok) = reg.challenge(id, w2);
+        assertFalse(ev); assertFalse(ok);
+        assertEq(uint8(status(id, w2)), uint8(T.MemberStatus.ACTIVE));
+        // w2's dispute ends unresolved, before the final deadline, and counts against it
+        vm.warp(mod.dueAt(3) - 12 hours + mod.DEADLINE());
+        assertLt(block.timestamp, mod.finalDeadline(3));
+        (ev, ok) = reg.challenge(id, w2);
+        assertTrue(ev); assertFalse(ok);
+        assertEq(uint8(status(id, w2)), uint8(T.MemberStatus.SUSPENDED));
     }
 
     // ------------------------------------------------------------------ departure, removal, substitution

@@ -85,7 +85,7 @@ contract FlashLender {
 }
 
 /// An account that borrows the agent, acts while it holds it and hands it back; it can also hold an
-/// agent of its own and act directly.
+/// agent of its own and act directly. Every action names the swarm it is for.
 contract Borrower {
     uint8 constant DECLARE = 1;
     uint8 constant JOIN = 2;
@@ -102,12 +102,12 @@ contract Borrower {
         ids = ids_; mod = mod_; reg = reg_; lender = lender_; charter = charter_;
     }
     receive() external payable {}
-    function borrowAndDeclare(uint256 id) external { lender.flashLoan(id, this, DECLARE, bytes32(0)); }
+    function borrowAndDeclare(uint256 id, bytes32 swarmId) external { lender.flashLoan(id, this, DECLARE, swarmId); }
     function borrowAndJoin(uint256 id, bytes32 swarmId) external { lender.flashLoan(id, this, JOIN, swarmId); }
     function borrowDeclareAndJoin(uint256 id, bytes32 swarmId) external { lender.flashLoan(id, this, DECLARE_AND_JOIN, swarmId); }
     function borrowJoinAndRequestWithdrawal(uint256 id, bytes32 swarmId) external { lender.flashLoan(id, this, JOIN_AND_REQUEST, swarmId); }
     function borrowAndChallengeSelf(uint256 id, bytes32 swarmId) external { lender.flashLoan(id, this, CHALLENGE_SELF, swarmId); }
-    function borrowAndCompleteWithdrawal(uint256 id) external { lender.flashLoan(id, this, COMPLETE, bytes32(0)); }
+    function borrowAndCompleteWithdrawal(uint256 id, bytes32 swarmId) external { lender.flashLoan(id, this, COMPLETE, swarmId); }
     function onAgentLoan(uint256 id, uint8 action, bytes32 swarmId) external {
         require(msg.sender == address(lender), "lender");
         _act(id, action, swarmId);
@@ -115,14 +115,14 @@ contract Borrower {
     }
     function act(uint256 id, uint8 action, bytes32 swarmId) external { _act(id, action, swarmId); }
     function giveTo(address to, uint256 id) external { ids.transfer(to, id); }
-    function selfVoid() external { mod.voidDeclaration(address(this)); }
-    function completeWithdrawal() external { mod.completeWithdrawal(payable(address(this))); }
+    function selfVoid(bytes32 swarmId) external { mod.voidDeclaration(swarmId, address(this)); }
+    function completeWithdrawal(bytes32 swarmId) external { mod.completeWithdrawal(swarmId, payable(address(this))); }
     function _act(uint256 id, uint8 action, bytes32 swarmId) private {
-        if (action == DECLARE || action == DECLARE_AND_JOIN) mod.declareAgent{value: mod.bond()}(id);
+        if (action == DECLARE || action == DECLARE_AND_JOIN) mod.declareAgent{value: mod.bond()}(swarmId, id);
         if (action == JOIN || action == DECLARE_AND_JOIN || action == JOIN_AND_REQUEST) reg.join(swarmId, keccak256("sai.role.worker"), charter);
-        if (action == JOIN_AND_REQUEST) mod.requestWithdrawal();
+        if (action == JOIN_AND_REQUEST) mod.requestWithdrawal(swarmId);
         if (action == CHALLENGE_SELF) reg.challenge(swarmId, address(this));
-        if (action == COMPLETE) mod.completeWithdrawal(payable(address(this)));
+        if (action == COMPLETE) mod.completeWithdrawal(swarmId, payable(address(this)));
     }
 }
 
@@ -191,6 +191,8 @@ contract SAIModulesTest is SAIBase {
     uint256 constant BOND = 0.01 ether;
     uint256 constant TIP = 0.001 ether;
     uint64 constant MATURITY = 1 hours;
+    bytes32 constant SID = keccak256("a swarm");
+    bytes32 constant SID2 = keccak256("another swarm");
 
     function specWithWorkerModule(address module) internal view returns (T.SwarmSpec memory spec) {
         spec = defaultSpec();
@@ -209,35 +211,44 @@ contract SAIModulesTest is SAIBase {
         return new ERC8004Eligibility(ids, BOND, TIP, MATURITY);
     }
 
-    function declare(ERC8004Eligibility mod, address account, uint256 agentId) internal {
+    function declare(ERC8004Eligibility mod, address account, bytes32 swarmId, uint256 agentId) internal {
         vm.deal(account, account.balance + BOND);
         vm.prank(account);
-        mod.declareAgent{value: BOND}(agentId);
+        mod.declareAgent{value: BOND}(swarmId, agentId);
     }
 
-    function requestAndComplete(ERC8004Eligibility mod, address account, address payable to) internal {
+    function requestAndComplete(ERC8004Eligibility mod, address account, bytes32 swarmId, address payable to) internal {
         vm.prank(account);
-        mod.requestWithdrawal();
+        mod.requestWithdrawal(swarmId);
         vm.warp(block.timestamp + MATURITY);
         vm.prank(account);
-        mod.completeWithdrawal(to);
+        mod.completeWithdrawal(swarmId, to);
+    }
+
+    function declared(ERC8004Eligibility mod, bytes32 swarmId, address account) internal view returns (bool d) {
+        (d,,,) = mod.declarationOf(swarmId, account);
+    }
+
+    function agentOf(ERC8004Eligibility mod, bytes32 swarmId, address account) internal view returns (uint256 agentId) {
+        (, agentId,,) = mod.declarationOf(swarmId, account);
     }
 
     function test_erc8004Eligibility() public {
         IdentityMock ids = new IdentityMock();
         ERC8004Eligibility mod = newModule(ids);
         ids.set(7, stranger, w1); // w1 is the agent wallet of agent 7
+        bytes32 id = formWith(specWithWorkerModule(address(mod)), defaultObjective());
         vm.deal(w2, BOND);
         vm.prank(w2);
         vm.expectRevert("ERC8004Eligibility: not the agent's owner or wallet");
-        mod.declareAgent{value: BOND}(7);
-        declare(mod, w1, 7);
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), w1), "a declaration counts only once it has matured");
+        mod.declareAgent{value: BOND}(id, 7);
+        declare(mod, w1, id, 7);
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w1), "a declaration counts only once it has matured");
         vm.warp(block.timestamp + MATURITY);
-        assertTrue(mod.isEligible(bytes32(0), bytes32(0), w1));
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), w2));
-        // in a swarm
-        bytes32 id = formWith(specWithWorkerModule(address(mod)), defaultObjective());
+        assertTrue(mod.isEligible(id, ROLE_WORKER, w1));
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w2));
+        assertFalse(mod.isEligible(SID2, ROLE_WORKER, w1), "a declaration counts for its own swarm only");
+        // in the swarm
         admitAndAccept(id, coord, ROLE_COORD);
         admitAndAccept(id, w1, ROLE_WORKER);
         reg.activate(id);
@@ -255,26 +266,26 @@ contract SAIModulesTest is SAIBase {
 
     /// v0.3: agent 0 is an agent like any other. ERC-8004 registries number from 0 (the reference
     /// registry's `_lastId++`; Agent #0 exists on the official Sepolia deployment), and v0.2 read
-    /// `agentId == 0` as "no declaration" in both functions, so the first agent of a registry could
-    /// never be declared or hold a seat. The declaration is a flag now; `declared` exposes it.
+    /// `agentId == 0` as "no declaration", so the first agent of a registry could never be declared
+    /// or hold a seat. The declaration is a flag now; `declarationOf` exposes it.
     function test_erc8004Eligibility_agentZero() public {
         IdentityMock ids = new IdentityMock();
         ERC8004Eligibility mod = newModule(ids);
         ids.set(0, w1, address(0)); // the registry's first agent, owned by w1
-        assertFalse(mod.declared(w1));
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), w1), "no declaration yet");
+        bytes32 id = formWith(specWithWorkerModule(address(mod)), defaultObjective());
+        assertFalse(declared(mod, id, w1));
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w1), "no declaration yet");
         vm.deal(w2, BOND);
         vm.prank(w2);
         vm.expectRevert("ERC8004Eligibility: not the agent's owner or wallet");
-        mod.declareAgent{value: BOND}(0);
-        declare(mod, w1, 0);
-        assertTrue(mod.declared(w1));
-        assertEq(mod.agentOf(w1), 0);
-        assertEq(mod.declarantOf(0), w1);
+        mod.declareAgent{value: BOND}(id, 0);
+        declare(mod, w1, id, 0);
+        assertTrue(declared(mod, id, w1));
+        assertEq(agentOf(mod, id, w1), 0);
+        assertEq(mod.declarantOf(id, 0), w1);
         vm.warp(block.timestamp + MATURITY);
-        assertTrue(mod.isEligible(bytes32(0), bytes32(0), w1), "agent 0 holds its seat");
-        // a seat in a swarm, and the live predicate still binds it: the agent moves, the member is suspended
-        bytes32 id = formWith(specWithWorkerModule(address(mod)), defaultObjective());
+        assertTrue(mod.isEligible(id, ROLE_WORKER, w1), "agent 0 holds its seat");
+        // a seat in the swarm, and the live predicate still binds it: the agent moves, the member is suspended
         admitAndAccept(id, coord, ROLE_COORD);
         admitAndAccept(id, w1, ROLE_WORKER);
         reg.activate(id);
@@ -283,16 +294,16 @@ contract SAIModulesTest is SAIBase {
         assertTrue(ev); assertFalse(ok);
         assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.SUSPENDED));
         // an account that declared nothing is told apart from one that declared agent 0
-        assertEq(mod.agentOf(w3), 0);
-        assertFalse(mod.declared(w3));
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), w3));
+        assertEq(agentOf(mod, id, w3), 0);
+        assertFalse(declared(mod, id, w3));
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w3));
         // the whole uint256 range is an id: whatever the registry issued is declarable
         ids.set(type(uint256).max, w3, address(0));
-        declare(mod, w3, type(uint256).max);
-        assertTrue(mod.declared(w3));
-        assertEq(mod.agentOf(w3), type(uint256).max);
+        declare(mod, w3, id, type(uint256).max);
+        assertTrue(declared(mod, id, w3));
+        assertEq(agentOf(mod, id, w3), type(uint256).max);
         vm.warp(block.timestamp + MATURITY);
-        assertTrue(mod.isEligible(bytes32(0), bytes32(0), w3));
+        assertTrue(mod.isEligible(id, ROLE_WORKER, w3));
     }
 
     /// Revision 2.3, the holder's path: a declaration takes the bond, never counts in its own block
@@ -308,11 +319,14 @@ contract SAIModulesTest is SAIBase {
         vm.deal(w1, 1 ether);
         vm.prank(w1);
         vm.expectRevert("ERC8004Eligibility: wrong bond");
-        mod.declareAgent{value: BOND - 1}(agent);
-        declare(mod, w1, agent);
+        mod.declareAgent{value: BOND - 1}(id, agent);
+        vm.prank(w1);
+        vm.expectRevert("ERC8004Eligibility: zero swarm");
+        mod.declareAgent{value: BOND}(bytes32(0), agent);
+        declare(mod, w1, id, agent);
         vm.prank(w1);
         vm.expectRevert("ERC8004Eligibility: declaration standing");
-        mod.declareAgent{value: BOND}(agent);
+        mod.declareAgent{value: BOND}(id, agent);
         // not in the block of the declaration, and not before the maturity has run
         vm.prank(w1);
         vm.expectRevert(SAI_Ineligible.selector);
@@ -328,28 +342,28 @@ contract SAIModulesTest is SAIBase {
         // a holder cannot be voided
         vm.prank(stranger);
         vm.expectRevert("ERC8004Eligibility: still held");
-        mod.voidDeclaration(w1);
+        mod.voidDeclaration(id, w1);
         // the request ends the standing at once, and anyone's challenge records it
         vm.prank(w1);
-        mod.requestWithdrawal();
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), w1));
+        mod.requestWithdrawal(id);
+        assertFalse(mod.isEligible(id, ROLE_WORKER, w1));
         (bool ev, bool ok) = reg.challenge(id, w1);
         assertTrue(ev); assertFalse(ok);
         assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.SUSPENDED));
         vm.prank(w1);
         vm.expectRevert("ERC8004Eligibility: withdrawal requested");
-        mod.requestWithdrawal();
+        mod.requestWithdrawal(id);
         // the bond comes back a maturity later, to the address the account names
         vm.prank(w1);
         vm.expectRevert("ERC8004Eligibility: withdrawal not yet due");
-        mod.completeWithdrawal(payable(judge));
+        mod.completeWithdrawal(id, payable(judge));
         vm.warp(block.timestamp + MATURITY);
         vm.prank(w1);
-        mod.completeWithdrawal(payable(judge));
+        mod.completeWithdrawal(id, payable(judge));
         assertEq(judge.balance, BOND);
         assertEq(address(mod).balance, 0);
-        assertFalse(mod.declared(w1));
-        assertEq(mod.declarantOf(agent), address(0));
+        assertFalse(declared(mod, id, w1));
+        assertEq(mod.declarantOf(id, agent), address(0));
     }
 
     /// Revision 2.3, the lapse: whoever voids a declaration whose predicate has failed is paid the
@@ -361,78 +375,152 @@ contract SAIModulesTest is SAIBase {
         ERC8004Eligibility mod = newModule(ids);
         // sold with the declaration standing: no withdrawal, and a stranger's void forfeits the bond
         uint256 a = ids.mint(w2);
-        declare(mod, w2, a);
+        declare(mod, w2, SID, a);
         vm.prank(w2);
         ids.transfer(w3, a);
         vm.prank(w2);
         vm.expectRevert("ERC8004Eligibility: not held");
-        mod.requestWithdrawal();
+        mod.requestWithdrawal(SID);
         vm.prank(stranger);
-        mod.voidDeclaration(w2);
+        mod.voidDeclaration(SID, w2);
         assertEq(stranger.balance, TIP);
         assertEq(mod.forfeited(), BOND - TIP);
-        assertFalse(mod.declared(w2));
+        assertFalse(declared(mod, SID, w2));
         vm.prank(stranger);
         vm.expectRevert("ERC8004Eligibility: no declaration");
-        mod.voidDeclaration(w2);
+        mod.voidDeclaration(SID, w2);
         // the new owner may now declare the agent itself
-        declare(mod, w3, a);
+        declare(mod, w3, SID, a);
         // voiding one's own lapsed declaration recovers the tip, not the bond
         uint256 b = ids.mint(w1);
-        declare(mod, w1, b);
+        declare(mod, w1, SID, b);
         vm.prank(w1);
         ids.transfer(coord, b);
         uint256 before = w1.balance;
         vm.prank(w1);
-        mod.voidDeclaration(w1);
+        mod.voidDeclaration(SID, w1);
         assertEq(w1.balance, before + TIP);
         assertEq(mod.forfeited(), 2 * (BOND - TIP));
         // an operator declared through the agent wallet stands on the owner's designation
         uint256 c = ids.mint(coord);
         vm.prank(coord);
         ids.setAgentWallet(c, initiator);
-        declare(mod, initiator, c);
+        declare(mod, initiator, SID, c);
         vm.warp(block.timestamp + MATURITY);
-        assertTrue(mod.isEligible(bytes32(0), bytes32(0), initiator));
+        assertTrue(mod.isEligible(SID, ROLE_WORKER, initiator));
         vm.prank(coord);
         ids.setAgentWallet(c, coord);
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), initiator));
+        assertFalse(mod.isEligible(SID, ROLE_WORKER, initiator));
         vm.prank(judge);
-        mod.voidDeclaration(initiator);
+        mod.voidDeclaration(SID, initiator);
         assertEq(judge.balance, TIP);
         // a withdrawal is no shelter: the agent leaves while it is pending, the bond is still forfeit
         vm.prank(w3);
-        mod.requestWithdrawal();
+        mod.requestWithdrawal(SID);
         vm.prank(w3);
         ids.transfer(stranger, a);
         vm.warp(block.timestamp + MATURITY);
         vm.prank(w3);
         vm.expectRevert("ERC8004Eligibility: not held");
-        mod.completeWithdrawal(payable(w3));
+        mod.completeWithdrawal(SID, payable(w3));
         vm.prank(judge);
-        mod.voidDeclaration(w3);
+        mod.voidDeclaration(SID, w3);
         assertEq(judge.balance, 2 * TIP);
         assertEq(mod.forfeited(), 4 * (BOND - TIP));
         assertEq(address(mod).balance, mod.forfeited(), "only what was forfeited is left");
     }
 
-    /// Revision 2.3: one standing declaration per agent, so an agent's owner and its wallet cannot
-    /// both be eligible on it at once; the second account waits until the first declaration has
-    /// ended (seats outlive declarations, so this is not one seat per agent).
+    /// Revision 2.3: one standing declaration per agent in a swarm, so an agent's owner and its wallet
+    /// cannot both be eligible on it at once in that swarm; the second account waits until the first
+    /// declaration has ended there (seats outlive declarations, so this is not one seat per agent).
+    /// Revision 2.4: in another swarm the agent may back the other account.
     function test_erc8004Eligibility_oneAgentOneDeclaration() public {
         AgentRegistryMock ids = new AgentRegistryMock();
         ERC8004Eligibility mod = newModule(ids);
         uint256 agent = ids.mint(w1);
         vm.prank(w1);
         ids.setAgentWallet(agent, w2); // w1 owns the agent, w2 is its wallet
-        declare(mod, w1, agent);
+        declare(mod, w1, SID, agent);
         vm.deal(w2, BOND);
         vm.prank(w2);
         vm.expectRevert("ERC8004Eligibility: agent declared by another account");
-        mod.declareAgent{value: BOND}(agent);
-        requestAndComplete(mod, w1, payable(w1));
-        declare(mod, w2, agent);
-        assertEq(mod.declarantOf(agent), w2);
+        mod.declareAgent{value: BOND}(SID, agent);
+        declare(mod, w2, SID2, agent); // another swarm, another bond
+        assertEq(mod.declarantOf(SID2, agent), w2);
+        requestAndComplete(mod, w1, SID, payable(w1));
+        declare(mod, w2, SID, agent);
+        assertEq(mod.declarantOf(SID, agent), w2);
+        assertEq(address(mod).balance, 2 * BOND);
+    }
+
+    /// Revision 2.4, Zealynx's point (Magicians post 17): a declaration backs a seat in its own swarm
+    /// and nowhere else, so one bond backs one seat however many swarms share the module instance. A
+    /// holder needs a declaration, a bond and a maturity per swarm; a borrower whose declaration
+    /// matured unwatched gets one seat for its bond, and its next loan finds nothing in the other swarm.
+    function test_erc8004Eligibility_declarationServesOneSwarm() public {
+        AgentRegistryMock ids = new AgentRegistryMock();
+        ERC8004Eligibility mod = newModule(ids);
+        bytes32 id1 = formWith(openSpecWithWorkerModule(address(mod)), defaultObjective());
+        bytes32 id2 = formWith(openSpecWithWorkerModule(address(mod)), defaultObjective());
+        // a holder: one declaration per swarm
+        uint256 own = ids.mint(w1);
+        declare(mod, w1, id1, own);
+        vm.warp(block.timestamp + MATURITY);
+        vm.prank(w1);
+        reg.join(id1, ROLE_WORKER, CHARTER1);
+        assertEq(uint8(status(id1, w1)), uint8(T.MemberStatus.ACTIVE));
+        vm.prank(w1);
+        vm.expectRevert(SAI_Ineligible.selector);
+        reg.join(id2, ROLE_WORKER, CHARTER1);
+        declare(mod, w1, id2, own);
+        vm.prank(w1);
+        vm.expectRevert(SAI_Ineligible.selector);
+        reg.join(id2, ROLE_WORKER, CHARTER1);
+        vm.warp(block.timestamp + MATURITY);
+        vm.prank(w1);
+        reg.join(id2, ROLE_WORKER, CHARTER1);
+        assertEq(uint8(status(id2, w1)), uint8(T.MemberStatus.ACTIVE));
+        assertEq(address(mod).balance, 2 * BOND, "two seats, two bonds");
+        // a borrower: one matured declaration, one seat
+        FlashLender lender = new FlashLender(ids);
+        uint256 lent = ids.mint(address(lender));
+        Borrower b = new Borrower(ids, mod, reg, lender, CHARTER1);
+        vm.deal(address(b), 1 ether);
+        b.borrowAndDeclare(lent, id1);
+        vm.warp(block.timestamp + MATURITY); // nobody looked
+        b.borrowAndJoin(lent, id1);
+        assertEq(uint8(status(id1, address(b))), uint8(T.MemberStatus.ACTIVE));
+        vm.expectRevert(SAI_Ineligible.selector);
+        b.borrowAndJoin(lent, id2);
+        (T.MemberStatus s2,) = reg.memberStatus(id2, address(b));
+        assertEq(uint8(s2), uint8(T.MemberStatus.NONE));
+    }
+
+    /// Revision 2.4: the registry checks the initiator role once, while it forms the swarm, and the
+    /// check opens no seat, so a declaration for that check would be read once, with no seat for a
+    /// later challenge to suspend. The module does not serve the role: it answers
+    /// `false` for it even to a holder whose declaration, made in advance for the identifier the
+    /// registry assigns next, has matured, and a spec binding the module to the initiator role cannot
+    /// be formed.
+    function test_erc8004Eligibility_initiatorRoleIsNotServed() public {
+        AgentRegistryMock ids = new AgentRegistryMock();
+        ERC8004Eligibility mod = newModule(ids);
+        uint256 agent = ids.mint(initiator);
+        bytes32 next = keccak256(abi.encode(block.chainid, address(reg), uint256(1)));
+        declare(mod, initiator, next, agent);
+        vm.warp(block.timestamp + MATURITY);
+        assertTrue(mod.isEligible(next, ROLE_WORKER, initiator), "the declaration has matured");
+        assertFalse(mod.isEligible(next, ROLE_INITIATOR, initiator));
+        T.SwarmSpec memory spec = defaultSpec();
+        spec.roles = new T.RoleSpec[](3);
+        spec.roles[0] = role(ROLE_COORD, 1, 1, address(0), false);
+        spec.roles[1] = role(ROLE_WORKER, 1, 0, address(0), false);
+        spec.roles[2] = role(ROLE_INITIATOR, 0, 0, address(mod), false);
+        vm.expectRevert(SAI_Ineligible.selector);
+        vm.prank(initiator);
+        reg.form(spec, CHARTER1, COMMIT1, "ipfs://charter-v1", bytes32(0), origin(), defaultObjective());
+        // the identifier was the right one: the next swarm formed receives it
+        assertEq(formWith(defaultSpec(), defaultObjective()), next);
     }
 
     /// Revision 2.3, Zealynx's case (Magicians post 15): a reputable agent lent for one transaction.
@@ -452,12 +540,12 @@ contract SAIModulesTest is SAIBase {
         vm.expectRevert(SAI_Ineligible.selector);
         b.borrowDeclareAndJoin(agent, id);
         // a loan to declare; the agent is back with the lender when the transaction ends
-        b.borrowAndDeclare(agent);
-        assertTrue(mod.declared(address(b)));
+        b.borrowAndDeclare(agent, id);
+        assertTrue(declared(mod, id, address(b)));
         assertEq(ids.ownerOf(agent), address(lender));
         // the predicate has failed while the declaration stands: anyone may void it
         vm.prank(stranger);
-        mod.voidDeclaration(address(b));
+        mod.voidDeclaration(id, address(b));
         assertEq(stranger.balance, TIP);
         assertEq(mod.forfeited(), BOND - TIP);
         // after the maturity, a second loan to join finds nothing standing
@@ -484,14 +572,14 @@ contract SAIModulesTest is SAIBase {
         // nobody looks: three loans, a seat, and the whole bond back
         Borrower b = new Borrower(ids, mod, reg, lender, CHARTER1);
         vm.deal(address(b), 1 ether);
-        b.borrowAndDeclare(agent);
+        b.borrowAndDeclare(agent, id);
         vm.warp(block.timestamp + MATURITY);
         b.borrowJoinAndRequestWithdrawal(agent, id);
         assertEq(uint8(status(id, address(b))), uint8(T.MemberStatus.ACTIVE));
         vm.warp(block.timestamp + MATURITY);
         vm.expectRevert("ERC8004Eligibility: not held");
-        b.completeWithdrawal();
-        b.borrowAndCompleteWithdrawal(agent);
+        b.completeWithdrawal(id);
+        b.borrowAndCompleteWithdrawal(agent, id);
         assertEq(address(b).balance, 1 ether, "unwatched, the rental cost nothing");
         assertEq(address(mod).balance, 0);
         (bool ev, bool ok) = reg.challenge(id, address(b));
@@ -500,23 +588,23 @@ contract SAIModulesTest is SAIBase {
         // someone looks during the withdrawal window: paid the tip, and the bond is forfeit
         Borrower c = new Borrower(ids, mod, reg, lender, CHARTER1);
         vm.deal(address(c), 1 ether);
-        c.borrowAndDeclare(agent);
+        c.borrowAndDeclare(agent, id);
         vm.warp(block.timestamp + MATURITY);
         c.borrowJoinAndRequestWithdrawal(agent, id);
         assertEq(uint8(status(id, address(c))), uint8(T.MemberStatus.ACTIVE));
         vm.prank(stranger);
-        mod.voidDeclaration(address(c));
+        mod.voidDeclaration(id, address(c));
         assertEq(stranger.balance, TIP);
         assertEq(mod.forfeited(), BOND - TIP);
         vm.warp(block.timestamp + MATURITY);
         vm.expectRevert("ERC8004Eligibility: no withdrawal requested");
-        c.borrowAndCompleteWithdrawal(agent);
+        c.borrowAndCompleteWithdrawal(agent, id);
         assertEq(address(c).balance, 1 ether - BOND, "watched, the rental cost the bond");
         // and voiding its own declaration would have returned no more than the tip
         Borrower d = new Borrower(ids, mod, reg, lender, CHARTER1);
         vm.deal(address(d), 1 ether);
-        d.borrowAndDeclare(agent);
-        d.selfVoid();
+        d.borrowAndDeclare(agent, id);
+        d.selfVoid(id);
         assertEq(address(d).balance, 1 ether - BOND + TIP);
     }
 
@@ -535,7 +623,7 @@ contract SAIModulesTest is SAIBase {
         uint256 funds = address(b).balance;
         bytes32 id = formWith(openSpecWithWorkerModule(address(mod)), defaultObjective());
         admitAndAccept(id, coord, ROLE_COORD);
-        b.act(agent, 1, bytes32(0)); // declare while holding
+        b.act(agent, 1, id); // declare while holding
         vm.warp(block.timestamp + MATURITY);
         b.act(agent, 2, id); // join
         assertEq(uint8(status(id, address(b))), uint8(T.MemberStatus.ACTIVE));
@@ -544,7 +632,7 @@ contract SAIModulesTest is SAIBase {
         assertEq(uint8(status(id, address(b))), uint8(T.MemberStatus.SUSPENDED));
         b.borrowAndChallengeSelf(agent, id);
         assertEq(uint8(status(id, address(b))), uint8(T.MemberStatus.ACTIVE));
-        b.selfVoid();
+        b.selfVoid(id);
         assertEq(address(b).balance, funds - BOND + TIP, "voiding its own declaration returned the tip");
         assertEq(mod.forfeited(), BOND - TIP);
     }
@@ -575,7 +663,7 @@ contract SAIModulesTest is SAIBase {
         mod = newModule(ids);
         vm.deal(account, BOND);
         vm.prank(account);
-        mod.declareAgent{value: BOND, gas: 10_000_000}(agentId);
+        mod.declareAgent{value: BOND, gas: 10_000_000}(SID, agentId);
     }
 
     function _sweepVoid(ERC8004Eligibility mod, address holder, bytes memory unevaluable, bytes memory stillHeld) internal {
@@ -583,11 +671,11 @@ contract SAIModulesTest is SAIBase {
         uint256 answered;
         for (uint256 g = 100_000; g <= 3_000_000; g += 50_000) {
             vm.prank(stranger);
-            (bool ok, bytes memory ret) = address(mod).call{gas: g}(abi.encodeCall(mod.voidDeclaration, (holder)));
+            (bool ok, bytes memory ret) = address(mod).call{gas: g}(abi.encodeCall(mod.voidDeclaration, (SID, holder)));
             assertFalse(ok, "a holder's declaration was voided");
             if (keccak256(ret) == keccak256(unevaluable)) starved++;
             if (keccak256(ret) == keccak256(stillHeld)) answered++;
-            assertTrue(mod.declared(holder));
+            assertTrue(declared(mod, SID, holder));
         }
         assertGt(starved, 0, "the sweep never starved the read");
         assertGt(answered, 0, "the sweep never let the read answer");
@@ -601,24 +689,24 @@ contract SAIModulesTest is SAIBase {
         AgentRegistryMock ids = new AgentRegistryMock();
         ERC8004Eligibility mod = newModule(ids);
         uint256 agent = ids.mint(w1);
-        declare(mod, w1, agent);
-        vm.warp(block.timestamp + MATURITY);
         bytes32 id = formWith(specWithWorkerModule(address(mod)), defaultObjective());
+        declare(mod, w1, id, agent);
+        vm.warp(block.timestamp + MATURITY);
         admitAndAccept(id, coord, ROLE_COORD);
         admitAndAccept(id, w1, ROLE_WORKER);
         reg.activate(id);
         ids.setPaused(true);
         vm.expectRevert("ERC8004Eligibility: unevaluable");
-        mod.isEligible(bytes32(0), bytes32(0), w1);
+        mod.isEligible(id, ROLE_WORKER, w1);
         (bool ev, bool ok) = reg.challenge(id, w1);
         assertFalse(ev); assertFalse(ok);
         assertEq(uint8(status(id, w1)), uint8(T.MemberStatus.ACTIVE));
         vm.prank(stranger);
         vm.expectRevert("ERC8004Eligibility: unevaluable");
-        mod.voidDeclaration(w1);
+        mod.voidDeclaration(id, w1);
         vm.prank(w1);
         vm.expectRevert("ERC8004Eligibility: unevaluable");
-        mod.requestWithdrawal();
+        mod.requestWithdrawal(id);
         // a member suspended on an answer, then an outage when the grace period ends: expel refuses
         ids.setPaused(false);
         vm.prank(w1);
@@ -646,22 +734,22 @@ contract SAIModulesTest is SAIBase {
         AgentRegistryMock ids = new AgentRegistryMock();
         ERC8004Eligibility mod = newModule(ids);
         uint256 agent = ids.mint(w1); // owner and wallet are w1
-        declare(mod, w1, agent);
+        declare(mod, w1, SID, agent);
         vm.warp(block.timestamp + MATURITY);
-        assertTrue(mod.isEligible(bytes32(0), bytes32(0), w1));
+        assertTrue(mod.isEligible(SID, ROLE_WORKER, w1));
         vm.prank(w1);
         ids.burn(agent); // the wallet entry is left behind
         assertEq(ids.getAgentWallet(agent), w1);
-        assertFalse(mod.isEligible(bytes32(0), bytes32(0), w1));
+        assertFalse(mod.isEligible(SID, ROLE_WORKER, w1));
         vm.prank(w1);
         vm.expectRevert("ERC8004Eligibility: not held");
-        mod.requestWithdrawal();
+        mod.requestWithdrawal(SID);
         vm.prank(stranger);
-        mod.voidDeclaration(w1);
+        mod.voidDeclaration(SID, w1);
         assertEq(stranger.balance, TIP);
         uint256 other = ids.mint(w1);
-        declare(mod, w1, other);
-        assertEq(mod.agentOf(w1), other);
+        declare(mod, w1, SID, other);
+        assertEq(agentOf(mod, SID, w1), other);
     }
 
     function test_assertionLevelEligibility() public {
