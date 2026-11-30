@@ -85,3 +85,5 @@ On the pending states: the bounds now cover anyone, and 6.4 says exactly when su
 The registry's code, its interfaces and the vectors are unchanged, and the module is not part of the Sepolia deployment, so nothing deployed changes; the suite is at 110 tests.
 
 Thank you; shared instances and appeals funded by others are how such modules will be used, and the text now reads that way.
+
+Zealynx confirmed both closures in post 19 the same day and raised nothing new, so no reply was posted. The note that the Sepolia registry predates the two checks of revision 2.5, and will be redeployed with Case C, went into the opening post's Status line on 2026-11-30 instead of a new post.
