@@ -86,4 +86,8 @@ The registry's code, its interfaces and the vectors are unchanged, and the modul
 
 Thank you; shared instances and appeals funded by others are how such modules will be used, and the text now reads that way.
 
-Zealynx confirmed both closures in post 19 the same day and raised nothing new, so no reply was posted. The note that the Sepolia registry predates the two checks of revision 2.5, and will be redeployed with Case C, went into the opening post's Status line on 2026-11-30 instead of a new post.
+## Reply to post 19 (Zealynx)
+
+Zealynx confirmed both closures in post 19 on 2026-11-29 and raised nothing new. Posted on 2026-11-30 as post 20, a reply to post 19, because post 18 had described the registry as unchanged and revision 2.5 changed it later that day; the opening post's Status line carries the same note about the Sepolia registry. The text below is as posted.
+
+@Zealynx Thank you for checking both against the tests. Post 18 said the registry's code was unchanged; later that day revision 2.5 (pull request 2246) changed it, adding two checks it lacked that came up while reviewing 2.4: a selective advance can no longer carry a member into the initiator role, and a succession refuses a member listed twice. The Sepolia registry predates both, none of the recorded cases reaches either path, and it will be redeployed with Case C, as the opening post now notes.
